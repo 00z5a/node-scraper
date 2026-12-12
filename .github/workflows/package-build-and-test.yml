@@ -1,0 +1,156 @@
+# Reusable workflow: builds the install packages (.deb, .rpm, .tar.gz) that install into
+# /opt/amdtools/amd-node-scraper, then installs each one in a clean container.
+#
+# It only reads the repository, so any caller can use it. The packages are uploaded as the
+# "packages" workflow artifact; the caller decides what to do with them (for example attach them
+# to a release). The package version comes from setuptools_scm, so set ref to the tag or commit
+# you want to build.
+#
+# Callers: build-packages.yml (merge check and manual runs) and release-trusted-publisher.yml.
+name: Package Build and Test
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: Runner label to run the jobs on
+        type: string
+        default: ubuntu-latest
+        required: false
+      ref:
+        description: Git ref (tag, branch or commit) to build; empty builds the caller's ref
+        type: string
+        default: ""
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ${{ inputs.runner }}
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Install uv
+        shell: bash
+        run: python -m pip install --upgrade uv
+
+      - name: Install packaging tools
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ruby ruby-dev build-essential rpm
+          sudo gem install --no-document fpm
+
+      - name: Run packaging unit tests
+        shell: bash
+        run: |
+          source ./dev-setup.sh
+          pytest test/unit/bundle -q --maxfail=1 --disable-warnings
+
+      - name: Build packages
+        shell: bash
+        env:
+          UV_SYSTEM_CERTS: "1"
+        run: |
+          python3 scripts/bundle/build_packages.py \
+            -b scripts/bundle/amd-node-scraper.json \
+            --output-dir dist
+
+      - name: Read the package version
+        id: version
+        shell: bash
+        run: |
+          tarball="$(ls dist/*.tar.gz)"
+          version="${tarball#dist/amd-node-scraper-}"
+          version="${version%-linux-x86_64.tar.gz}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Package version: $version"
+
+      - name: Write checksums
+        working-directory: dist
+        run: sha256sum -- * > SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: |
+            dist/
+            scripts/bundle/smoke_test.sh
+          if-no-files-found: error
+
+  smoke-test:
+    needs: build
+    runs-on: ${{ inputs.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: ubuntu-22.04-deb
+            image: ubuntu:22.04
+            pattern: "*.deb"
+            prepare: apt-get update -qq
+          - name: ubuntu-24.04-deb
+            image: ubuntu:24.04
+            pattern: "*.deb"
+            prepare: apt-get update -qq
+          - name: ubuntu-26.04-deb
+            image: ubuntu:26.04
+            pattern: "*.deb"
+            prepare: apt-get update -qq
+          - name: debian-12-deb
+            image: debian:12
+            pattern: "*.deb"
+            prepare: apt-get update -qq
+          - name: ubuntu-24.04-tar
+            image: ubuntu:24.04
+            pattern: "*.tar.gz"
+            prepare: apt-get update -qq && apt-get install -y -qq python3
+          - name: oracle-linux-9-rpm
+            image: oraclelinux:9
+            pattern: "*.rpm"
+            prepare: "true"
+          - name: oracle-linux-9-tar
+            image: oraclelinux:9
+            pattern: "*.tar.gz"
+            prepare: dnf install -y -q python3.12 tar gzip
+          - name: rocky-9-rpm
+            image: rockylinux:9
+            pattern: "*.rpm"
+            prepare: "true"
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: artifacts/
+
+      - name: Install and test in a clean ${{ matrix.image }} container
+        shell: bash
+        env:
+          IMAGE: ${{ matrix.image }}
+          PATTERN: ${{ matrix.pattern }}
+          PREPARE: ${{ matrix.prepare }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          package="$(cd artifacts/dist && ls $PATTERN)"
+          docker run --rm -v "$PWD/artifacts:/artifacts:ro" "$IMAGE" bash -c "
+            set -e
+            grep PRETTY_NAME /etc/os-release
+            $PREPARE
+            bash /artifacts/scripts/bundle/smoke_test.sh \
+              --package /artifacts/dist/$package \
+              --version $VERSION
+          "

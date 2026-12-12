@@ -21,6 +21,8 @@ jobs:
     runs-on: ubuntu-latest
     # Only allow this workflow to run on main branch
     if: github.ref == 'refs/heads/main'
+    outputs:
+      tag: ${{ steps.next_version.outputs.version }}
 
     steps:
       - name: Checkout code
@@ -122,3 +124,44 @@ jobs:
         if: failure()
         run: |
           echo "### :x: Release failed. Please check the logs above." >> $GITHUB_STEP_SUMMARY
+
+  # The wheel is already on PyPI and the GitHub Release exists by the time these jobs run, so a
+  # failure here does not undo the release. Fix the cause and use "Re-run failed jobs": the
+  # packages are built from the release tag and attached to the same release.
+  packages:
+    needs: release
+    permissions:
+      contents: read
+    uses: ./.github/workflows/package-build-and-test.yml
+    with:
+      runner: ubuntu-latest
+      ref: ${{ needs.release.outputs.tag }}
+
+  attach-packages:
+    needs: [release, packages]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: artifacts/
+
+      - name: Upload the packages to the GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
+        run: gh release upload "$RELEASE_TAG" artifacts/dist/* --clobber
+
+      - name: Print summary
+        env:
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          {
+            echo "### :package: Install packages attached to $RELEASE_TAG"
+            echo ""
+            echo "- **Packages:** .deb, .rpm and .tar.gz, with SHA256SUMS"
+          } >> "$GITHUB_STEP_SUMMARY"

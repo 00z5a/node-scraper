@@ -1,0 +1,56 @@
+# Checks that the install packages (.deb, .rpm, .tar.gz) still build and install cleanly.
+#
+# Runs on every push to development, which is what merging a pull request does, so a change that
+# breaks packaging (for example a new dependency with no wheel for one of the bundled Python
+# versions) is caught right after it lands.
+#
+# It can also be run by hand from Actions -> Build Packages -> Run workflow. Give attach_to_release
+# the name of an existing release tag, such as v1.3.0, to upload the packages to that release once
+# the smoke tests pass; build from that tag so the package version matches. Leave it empty to keep
+# the packages as workflow artifacts only.
+name: Build Packages
+
+on:
+  push:
+    branches: ["development"]
+  workflow_dispatch:
+    inputs:
+      attach_to_release:
+        description: Existing release tag to upload the packages to (leave empty to skip)
+        type: string
+        default: ""
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-packages-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  packages:
+    uses: ./.github/workflows/package-build-and-test.yml
+    with:
+      runner: ubuntu-latest
+
+  attach-to-release:
+    needs: packages
+    if: github.event_name == 'workflow_dispatch' && inputs.attach_to_release != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: artifacts/
+
+      - name: Upload the packages to the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.attach_to_release }}
+        run: gh release upload "$RELEASE_TAG" artifacts/dist/* --clobber
