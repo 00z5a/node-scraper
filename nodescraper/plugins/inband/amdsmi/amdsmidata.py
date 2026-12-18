@@ -804,9 +804,9 @@ class MetricPcie(BaseModel):
     replay_roll_over_count: Optional[int] = None
     nak_sent_count: Optional[int] = None
     nak_received_count: Optional[int] = None
-    current_bandwidth_sent: Optional[int] = None
-    current_bandwidth_received: Optional[int] = None
-    max_packet_size: Optional[int] = None
+    current_bandwidth_sent: Optional[ValueUnit] = None
+    current_bandwidth_received: Optional[ValueUnit] = None
+    max_packet_size: Optional[ValueUnit] = None
     lc_perf_other_end_recovery_count: Optional[int] = None
 
     @model_validator(mode="before")

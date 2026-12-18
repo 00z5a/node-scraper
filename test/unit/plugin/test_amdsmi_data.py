@@ -341,6 +341,18 @@ def _pcie_dict(**overrides: Any) -> MetricPcie:
     return MetricPcie.model_validate(base)
 
 
+def test_metric_pcie_accepts_value_unit_fields():
+    """amd-smi reports PCIe throughput and max packet size with a unit."""
+    pcie = _pcie_dict(
+        current_bandwidth_sent={"value": 0, "unit": "Mb/s"},
+        current_bandwidth_received={"value": 0, "unit": "Mb/s"},
+        max_packet_size={"value": 256, "unit": "B"},
+    )
+    assert pcie.current_bandwidth_sent.model_dump() == {"value": 0, "unit": "Mb/s"}
+    assert pcie.current_bandwidth_received.model_dump() == {"value": 0, "unit": "Mb/s"}
+    assert pcie.max_packet_size.model_dump() == {"value": 256, "unit": "B"}
+
+
 @pytest.mark.parametrize(
     "level_input,expected_value,expected_unit",
     [
